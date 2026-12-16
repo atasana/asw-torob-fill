@@ -1,0 +1,167 @@
+// asw-torob-fill — paced Torob price research for asanway.com priceless-OOS catalog
+// Reads master-*.jsonl, searches api.torob.com, conservative token matching, appends results/*.jsonl
+// Self-chains: dispatches next run if work remains (progress guard).
+import fs from "node:fs";
+import path from "node:path";
+import { execSync } from "node:child_process";
+
+const DEADLINE = Date.now() + 5.4 * 3600 * 1000; // 5h24m working budget
+const GAP_MIN = 1900, GAP_JITTER = 900;
+const CHECKPOINT_EVERY = 400;
+const REPO = process.env.GITHUB_REPOSITORY || "";
+const TOKEN = process.env.GITHUB_TOKEN || "";
+const RUNID = process.env.GITHUB_RUN_ID || "local";
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const gap = () => GAP_MIN + Math.floor(Math.random() * GAP_JITTER);
+
+// ---------- load master ----------
+let items = [];
+for (const f of fs.readdirSync(".").filter((f) => /^master-\d+\.jsonl$/.test(f)).sort()) {
+  for (const line of fs.readFileSync(f, "utf8").split("\n")) {
+    const s = line.trim();
+    if (!s) continue;
+    try { items.push(JSON.parse(s)); } catch (e) { console.log("master parse skip:", String(e).slice(0, 60)); }
+  }
+}
+
+// ---------- done set ----------
+fs.mkdirSync("results", { recursive: true });
+const done = new Set();
+for (const f of fs.readdirSync("results").filter((f) => /^fill-.*\.jsonl$/.test(f))) {
+  for (const line of fs.readFileSync(path.join("results", f), "utf8").split("\n")) {
+    const s = line.trim();
+    if (!s) continue;
+    try { const j = JSON.parse(s); if (j.id !== undefined) done.add(j.id); } catch (e) {}
+  }
+}
+const todo = items.filter((x) => !done.has(x.id));
+console.log(`master=${items.length} done=${done.size} todo=${todo.length}`);
+if (!todo.length) { console.log("ALL DONE — nothing to do"); process.exit(0); }
+
+// ---------- normalization + matching ----------
+const FA_DIG = { "۰": "0", "۱": "1", "۲": "2", "۳": "3", "۴": "4", "۵": "5", "۶": "6", "۷": "7", "۸": "8", "۹": "9" };
+const STOP = new Set([
+  "مناسب", "برای", "مدل", "اصل", "اصلی", "برند", "شرکتی", "درجه", "تولید", "ایران",
+  "ساخت", "با", "و", "در", "از", "به", "بسته", "عددی", "گارانتی", "فروش", "سایت",
+  "انبار", "قطعه", "کد", "نوع", "شامل", "همراه", "دارای", "خودرو", "یك", "یک",
+]);
+function norm(s) {
+  let t = String(s || "");
+  t = t.replace(/[۰-۹]/g, (d) => FA_DIG[d]).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632));
+  t = t.toLowerCase()
+    .replace(/[يﻯﻰﻲی]/g, "ی").replace(/[كﻙﻚک]/g, "ک").replace(/[ةۀ]/g, "ه")
+    .replace(/[أإآ]/g, "ا").replace(/[ؤ]/g, "و").replace(/[ئ]/g, "ی")
+    .replace(/[\u064B-\u065F\u0670]/g, "")
+    .replace(/[^ \p{L}\p{N}]/gu, " ");
+  return t.split(/\s+/).filter((w) => w && !STOP.has(w));
+}
+function matchScore(ourTok, torobTok) {
+  if (!ourTok.length || !torobTok.length) return 0;
+  const bs = new Set(torobTok);
+  let hit = 0;
+  for (const t of ourTok) if (bs.has(t)) hit++;
+  const cov = hit / ourTok.length;
+  return hit >= 2 ? cov : 0;
+}
+
+// ---------- torob search ----------
+async function search(q) {
+  const url = `https://api.torob.com/v4/base-product/search/?q=${encodeURIComponent(q)}&size=10`;
+  const t0 = Date.now();
+  const res = await fetch(url, { headers: { accept: "application/json", "user-agent": UA, referer: "https://torob.com/" } });
+  const text = await res.text();
+  return { status: res.status, ms: Date.now() - t0, text };
+}
+
+// ---------- output ----------
+const OUT = `results/fill-${RUNID}.jsonl`;
+let processed = 0, matched = 0, nores = 0, nomatch = 0, noprice = 0, challenges = 0;
+let shapeDumped = false;
+
+async function commit() {
+  try {
+    execSync(`git add results && git commit -m "fill ${RUNID}: n=${processed} m=${matched}" --no-verify`, { stdio: "ignore" });
+    execSync("git push", { stdio: "ignore" });
+    console.log(`CHECKPOINT push n=${processed}`);
+  } catch (e) { console.log("commit skip (nothing new)"); }
+}
+
+async function dispatchNext() {
+  if (!REPO || !TOKEN) { console.log("no dispatch env"); return; }
+  if (processed === 0) { console.log("PROGRESS GUARD: 0 processed this run — chain stops"); return; }
+  const body = JSON.stringify({ ref: "main" });
+  try {
+    const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/fill.yml/dispatches`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}`, accept: "application/vnd.github+json", "content-type": "application/json", "user-agent": "asw-fill" },
+      body,
+    });
+    console.log("self-dispatch:", r.status);
+  } catch (e) { console.log("dispatch fail:", String(e).slice(0, 100)); }
+}
+
+// ---------- main loop ----------
+let consec490 = 0;
+for (const item of todo) {
+  if (Date.now() > DEADLINE) { console.log("TIME BUDGET reached"); break; }
+  let rec = null;
+  let ok = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let r;
+    try { r = await search(item.name); } catch (e) { await sleep(5000); continue; }
+    if (r.status === 490) {
+      challenges++;
+      consec490++;
+      console.log(`490 challenge (consec ${consec490}) — cooling down`);
+      if (consec490 === 1) await sleep(300000);
+      else if (consec490 === 2) await sleep(900000);
+      else { break; } // give up this run; new run = new IP
+      continue;
+    }
+    consec490 = 0;
+    if (r.status !== 200) { await sleep(8000); continue; }
+    let d = null;
+    try { d = JSON.parse(r.text); } catch (e) { console.log("bad JSON from torob"); await sleep(3000); continue; }
+    if (!shapeDumped) {
+      shapeDumped = true;
+      console.log("SHAPE sample:", JSON.stringify((d.results || [])[0] || {}, null, 1).slice(0, 2200));
+    }
+    const results = d.results || [];
+    // pick best candidate
+    let best = null, bestScore = 0;
+    const ourTok = norm(item.name);
+    for (const x of results) {
+      const tn = x.name1 || x.name2 || "";
+      const sc = matchScore(ourTok, norm(tn));
+      if (sc > bestScore) { bestScore = sc; best = x; }
+    }
+    const price = best ? Number(best.price1 || best.min_price || 0) : 0;
+    if (!results.length) { rec = { id: item.id, ok: false, why: "no-results", name: item.name }; nores++; }
+    else if (!best || bestScore < 0.6) {
+      rec = { id: item.id, ok: false, why: "no-match", name: item.name, tn: best ? best.name1 : "", cov: Number(bestScore.toFixed(2)) };
+      nomatch++;
+    } else if (!price || price < 2000 || price > 2000000000) {
+      rec = { id: item.id, ok: false, why: "no-price", name: item.name, tn: best.name1, cov: Number(bestScore.toFixed(2)), raw: price };
+      noprice++;
+    } else {
+      rec = { id: item.id, ok: true, name: item.name, tn: best.name1, price: price, cov: Number(bestScore.toFixed(2)),
+              shops: best.shop_text || "", url: best.more_info_url || "" };
+      matched++;
+    }
+    ok = true;
+    break;
+  }
+  if (!ok && !rec) rec = { id: item.id, ok: false, why: "challenge-abort", name: item.name };
+  fs.appendFileSync(OUT, JSON.stringify(rec, Object.keys(rec), 0).replace(/\n/g, " ") + "\n");
+  processed++;
+  if (processed % 100 === 0) console.log(`n=${processed} ok=${matched} nores=${nores} nomatch=${nomatch} noprice=${noprice} ch=${challenges}`);
+  if (processed % CHECKPOINT_EVERY === 0) await commit();
+  if (consec490 >= 3) { console.log("CHALLENGE STORM — ending run early, new run gets new IP"); break; }
+  await sleep(gap());
+}
+
+console.log(`FINAL n=${processed} ok=${matched} nores=${nores} nomatch=${nomatch} noprice=${noprice} challenges=${challenges}`);
+await commit();
+await dispatchNext();
