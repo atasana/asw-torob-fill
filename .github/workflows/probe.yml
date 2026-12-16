@@ -1,0 +1,31 @@
+name: torob-probe
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: torob-fill
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node probe.mjs
+      - name: save shape
+        if: always()
+        run: |
+          if [ -f probe-shape.json ]; then
+            git config user.name "asw-bot"
+            git config user.email "actions@asanway.com"
+            git add probe-shape.json
+            git commit -m "probe shape" || true
+            git push
+          fi
