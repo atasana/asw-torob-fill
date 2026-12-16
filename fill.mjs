@@ -8,6 +8,8 @@ import { execSync } from "node:child_process";
 const DEADLINE = Date.now() + 5.4 * 3600 * 1000; // 5h24m working budget
 const LIMIT = Number(process.env.ASW_LIMIT || 0); // test mode: stop after N products
 const VERBOSE = Number(process.env.ASW_VERBOSE || 0); // log first N searches individually
+const SHARD = process.env.ASW_SHARD != null ? String(process.env.ASW_SHARD) : "";
+const NSHARDS = Number(process.env.ASW_SHARDS || 5);
 const GAP_MIN = 1900, GAP_JITTER = 900;
 const CHECKPOINT_EVERY = 100;
 
@@ -55,8 +57,17 @@ for (const f of fs.readdirSync("results").filter((f) => /^fill-.*\.jsonl$/.test(
     try { const j = JSON.parse(s); if (j.id !== undefined && j.why !== "challenge-abort") done.add(j.id); } catch (e) {}
   }
 }
-const todo = items.filter((x) => !done.has(x.id));
-console.log(`master=${items.length} done=${done.size} todo=${todo.length}`);
+const todoAll = items.filter((x) => !done.has(x.id));
+let todo = todoAll;
+if (SHARD !== "") {
+  const shardOf = (s) => {
+    let a = 0;
+    for (const ch of String(s)) a = (a * 131 + ch.codePointAt(0)) % 1000000007;
+    return a % NSHARDS;
+  };
+  todo = todoAll.filter((x) => shardOf(x.id) === Number(SHARD));
+}
+console.log(`master=${items.length} done=${done.size} todoAll=${todoAll.length} shard=${SHARD === "" ? "none" : SHARD + "/" + NSHARDS} todo=${todo.length}`);
 if (!todo.length) { console.log("ALL DONE — nothing to do"); process.exit(0); }
 
 // ---------- normalization + matching ----------
@@ -133,12 +144,13 @@ async function commit() {
 async function dispatchNext() {
   if (!REPO || !TOKEN) { console.log("no dispatch env"); return; }
   if (processed === 0) { console.log("PROGRESS GUARD: 0 processed this run — chain stops"); return; }
-  const body = JSON.stringify({ ref: "main" });
+  const body = { ref: "main" };
+  if (SHARD !== "") body.inputs = { shard: SHARD };
   try {
     const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/fill.yml/dispatches`, {
       method: "POST",
       headers: { authorization: `Bearer ${TOKEN}`, accept: "application/vnd.github+json", "content-type": "application/json", "user-agent": "asw-fill" },
-      body,
+      body: JSON.stringify(body),
     });
     console.log("self-dispatch:", r.status);
   } catch (e) { console.log("dispatch fail:", String(e).slice(0, 100)); }
