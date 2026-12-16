@@ -6,8 +6,23 @@ import path from "node:path";
 import { execSync } from "node:child_process";
 
 const DEADLINE = Date.now() + 5.4 * 3600 * 1000; // 5h24m working budget
+const LIMIT = Number(process.env.ASW_LIMIT || 0); // test mode: stop after N products
+const VERBOSE = Number(process.env.ASW_VERBOSE || 0); // log first N searches individually
 const GAP_MIN = 1900, GAP_JITTER = 900;
-const CHECKPOINT_EVERY = 400;
+const CHECKPOINT_EVERY = 100;
+
+// Iranian car model tokens — if OUR name names a model and the Torob title names a
+// DIFFERENT model, the candidate is a wrong match (e.g. Pride ring vs LandCruiser ring)
+const MODELS = new Set([
+  "پراید", "سمند", "پژو", "پیکان", "206", "405", "207", "205", "407", "پارس", "روآ", "روا",
+  "کوییک", "تیبا", "دنا", "رانا", "شاهین", "ساینا", "کپرا", "کاپرا", "برلیانس", "mvm",
+  "هیوندای", "تویوتا", "کامری", "کرولا", "لندکروزر", "پرادو", "نیسان", "زامیاد", "مازدا", "mazda",
+  "بنز", "بیوک", "شیوروله", "شیورو", "آوانته", "اسپکت", "اکسیا", "زانتیا",
+  "وانت", "کادیلاک", "فورد", "رنو", "لوگان", "مگان", "ساندرو", "داستر",
+  "جک", "s5", "j5", "s3", "چری", "اریزو", "تیگو", "لکسوس", "کیا", "اسپورتیج",
+  "سوزوکی", "میتسوبیشی", "هوندا", "اودی", "فولکس", "ب ام و", "بی ام و", "gonow",
+  "فیات", "سیات", "چانگان", "جاس", "دوو", "quick", "آریسان", "کارا", "وگا", "هاف", "شانگ", "l90",
+]);
 const REPO = process.env.GITHUB_REPOSITORY || "";
 const TOKEN = process.env.GITHUB_TOKEN || "";
 const RUNID = process.env.GITHUB_RUN_ID || "local";
@@ -63,6 +78,13 @@ function matchScore(ourTok, torobTok) {
   let hit = 0;
   for (const t of ourTok) if (bs.has(t)) hit++;
   const cov = hit / ourTok.length;
+  // model conflict guard: our name names model(s); torob title names a DIFFERENT one → reject
+  const oursM = ourTok.filter((t) => MODELS.has(t));
+  const torM = torobTok.filter((t) => MODELS.has(t));
+  if (oursM.length) {
+    const overlapM = oursM.filter((m) => torM.includes(m));
+    if (!overlapM.length && torM.length) return 0; // different named models
+  }
   return hit >= 2 ? cov : 0;
 }
 
@@ -104,20 +126,22 @@ async function dispatchNext() {
 
 // ---------- main loop ----------
 let consec490 = 0;
+let lastStatusLog = 0;
 for (const item of todo) {
   if (Date.now() > DEADLINE) { console.log("TIME BUDGET reached"); break; }
+  if (LIMIT && processed >= LIMIT) { console.log(`LIMIT ${LIMIT} reached — test stop`); break; }
   let rec = null;
   let ok = false;
   for (let attempt = 0; attempt < 3; attempt++) {
     let r;
-    try { r = await search(item.name); } catch (e) { await sleep(5000); continue; }
+    try { r = await search(item.name); } catch (e) { console.log(`FETCH-ERR ${item.id.slice(0, 24)}: ${String(e).slice(0, 80)}`); await sleep(5000); continue; }
+    if (VERBOSE && processed < VERBOSE) console.log(`V ${processed} [${r.status} ${r.ms}ms] ${item.name.slice(0, 40)}`);
     if (r.status === 490) {
       challenges++;
       consec490++;
-      console.log(`490 challenge (consec ${consec490}) — cooling down`);
-      if (consec490 === 1) await sleep(300000);
-      else if (consec490 === 2) await sleep(900000);
-      else { break; } // give up this run; new run = new IP
+      console.log(`490 challenge (consec ${consec490}) — brief cooldown`);
+      if (consec490 === 1) await sleep(60000);
+      else break; // hard-flagged IP — rotate via self-dispatch, long retries waste hours
       continue;
     }
     consec490 = 0;
@@ -137,7 +161,7 @@ for (const item of todo) {
       const sc = matchScore(ourTok, norm(tn));
       if (sc > bestScore) { bestScore = sc; best = x; }
     }
-    const price = best ? Number(best.price1 || best.min_price || 0) : 0;
+    const price = best ? Number(best.price || best.price1 || best.min_price || 0) : 0;
     if (!results.length) { rec = { id: item.id, ok: false, why: "no-results", name: item.name }; nores++; }
     else if (!best || bestScore < 0.6) {
       rec = { id: item.id, ok: false, why: "no-match", name: item.name, tn: best ? best.name1 : "", cov: Number(bestScore.toFixed(2)) };
@@ -156,10 +180,19 @@ for (const item of todo) {
   if (!ok && !rec) rec = { id: item.id, ok: false, why: "challenge-abort", name: item.name };
   fs.appendFileSync(OUT, JSON.stringify(rec, Object.keys(rec), 0).replace(/\n/g, " ") + "\n");
   processed++;
-  if (processed % 100 === 0) console.log(`n=${processed} ok=${matched} nores=${nores} nomatch=${nomatch} noprice=${noprice} ch=${challenges}`);
+  if (Date.now() - lastStatusLog > 120000) {
+    lastStatusLog = Date.now();
+    console.log(`n=${processed} ok=${matched} nores=${nores} nomatch=${nomatch} noprice=${noprice} ch=${challenges} elapsed=${Math.round((Date.now() - (DEADLINE - 5.4 * 3600 * 1000)) / 1000)}s`);
+  }
   if (processed % CHECKPOINT_EVERY === 0) await commit();
-  if (consec490 >= 3) { console.log("CHALLENGE STORM — ending run early, new run gets new IP"); break; }
+  if (consec490 >= 2) { console.log("IP FLAGGED — ending run, self-dispatch rotates IP"); break; }
   await sleep(gap());
+}
+
+if (LIMIT) {
+  console.log("TEST MODE — skip self-dispatch");
+  await commit();
+  process.exit(0);
 }
 
 console.log(`FINAL n=${processed} ok=${matched} nores=${nores} nomatch=${nomatch} noprice=${noprice} challenges=${challenges}`);
