@@ -1,14 +1,16 @@
 name: torob-fill
 on:
   workflow_dispatch:
+    inputs:
+      shard:
+        description: "work shard (empty = whole remaining set)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
   actions: write
-
-concurrency:
-  group: torob-fill
-  cancel-in-progress: false
 
 jobs:
   fill:
@@ -22,6 +24,7 @@ jobs:
       - run: node fill.mjs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ASW_SHARD: ${{ inputs.shard }}
       - name: final commit
         if: always()
         run: |
