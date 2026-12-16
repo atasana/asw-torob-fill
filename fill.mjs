@@ -9,6 +9,7 @@ const DEADLINE = Date.now() + 5.4 * 3600 * 1000; // 5h24m working budget
 const LIMIT = Number(process.env.ASW_LIMIT || 0); // test mode: stop after N products
 const VERBOSE = Number(process.env.ASW_VERBOSE || 0); // log first N searches individually
 const SHARD = process.env.ASW_SHARD != null ? String(process.env.ASW_SHARD) : "";
+const LIST = process.env.ASW_LIST != null ? String(process.env.ASW_LIST) : ""; // t1216h targeted file
 const NSHARDS = Number(process.env.ASW_SHARDS || 5);
 const GAP_MIN = 1900, GAP_JITTER = 900;
 const CHECKPOINT_EVERY = 100;
@@ -43,7 +44,7 @@ for (const f of fs.readdirSync(".").filter((f) => /^master-\d+\.jsonl$/.test(f))
   for (const line of fs.readFileSync(f, "utf8").split("\n")) {
     const s = line.trim();
     if (!s) continue;
-    try { items.push(JSON.parse(s)); } catch (e) { console.log("master parse skip:", String(e).slice(0, 60)); }
+    try { items.push(Object.assign({ src: f }, JSON.parse(s))); } catch (e) { console.log("master parse skip:", String(e).slice(0, 60)); }
   }
 }
 
@@ -67,6 +68,7 @@ if (SHARD !== "") {
   };
   todo = todoAll.filter((x) => shardOf(x.id) === Number(SHARD));
 }
+if (LIST) todo = todo.filter((x) => x.src === LIST); // t1216h targeted run
 console.log(`master=${items.length} done=${done.size} todoAll=${todoAll.length} shard=${SHARD === "" ? "none" : SHARD + "/" + NSHARDS} todo=${todo.length}`);
 if (!todo.length) { console.log("ALL DONE — nothing to do"); process.exit(0); }
 
