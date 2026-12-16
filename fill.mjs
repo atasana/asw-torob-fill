@@ -107,11 +107,27 @@ let processed = 0, matched = 0, nores = 0, nomatch = 0, noprice = 0, challenges 
 let shapeDumped = false;
 
 async function commit() {
-  try {
-    execSync(`git add results && git commit -m "fill ${RUNID}: n=${processed} m=${matched}" --no-verify`, { stdio: "ignore" });
-    execSync("git push", { stdio: "ignore" });
-    console.log(`CHECKPOINT push n=${processed}`);
-  } catch (e) { console.log("commit skip (nothing new)"); }
+  const cfg = () => {
+    try {
+      execSync(`git config user.name "asw-bot" && git config user.email "actions@asanway.com"`, { stdio: "ignore", shell: "/bin/bash" });
+    } catch (e) {}
+  };
+  cfg();
+  for (let tries = 0; tries < 3; tries++) {
+    try {
+      execSync("git pull --rebase --autostash", { stdio: "ignore" });
+      execSync("git add results");
+      try { execSync(`git commit -m "fill ${RUNID}: n=${processed} m=${matched}" --no-verify`, { stdio: "ignore" }); } catch (e) {}
+      execSync("git push", { stdio: "pipe" });
+      console.log(`CHECKPOINT push n=${processed} m=${matched}`);
+      return;
+    } catch (e) {
+      console.log(`commit try ${tries + 1} conflicted — rebasing and retrying`);
+      try { execSync("git pull --rebase --autostash", { stdio: "ignore" }); } catch (e2) {}
+      await sleep(3000);
+    }
+  }
+  console.log("commit FAIL after retries — results kept on disk, may be lost for this run");
 }
 
 async function dispatchNext() {
