@@ -1,0 +1,32 @@
+name: torob-fill
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: torob-fill
+  cancel-in-progress: false
+
+jobs:
+  fill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 352
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node fill.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: final commit
+        run: |
+          git config user.name "asw-bot"
+          git config user.email "actions@asanway.com"
+          git pull --rebase || true
+          git add results
+          git commit -m "fill final $GITHUB_RUN_ID" || echo nothing-to-commit
+          git push
