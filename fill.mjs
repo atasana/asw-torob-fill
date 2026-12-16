@@ -22,6 +22,10 @@ const MODELS = new Set([
   "جک", "s5", "j5", "s3", "چری", "اریزو", "تیگو", "لکسوس", "کیا", "اسپورتیج",
   "سوزوکی", "میتسوبیشی", "هوندا", "اودی", "فولکس", "ب ام و", "بی ام و", "gonow",
   "فیات", "سیات", "چانگان", "جاس", "دوو", "quick", "آریسان", "کارا", "وگا", "هاف", "شانگ", "l90",
+  "آریون", "آریو", "h230", "h330", "h320", "h530", "cs35", "cs75", "فیدیلیتی", "کاپرا",
+  "hilux", "فورتینر", "fortuner", "rav4", "لیفان", "lifan", "x60", "x50", "620", "820",
+  "ایسوزو", "isuzu", "جیاک", "سبا", "گالوپر", "پاژن", "پاژرو", "pajero", "دیماکس", "dmax",
+  "موسو", "musso", "کوراندو", "korando", "اکتیون",
 ]);
 const REPO = process.env.GITHUB_REPOSITORY || "";
 const TOKEN = process.env.GITHUB_TOKEN || "";
@@ -48,7 +52,7 @@ for (const f of fs.readdirSync("results").filter((f) => /^fill-.*\.jsonl$/.test(
   for (const line of fs.readFileSync(path.join("results", f), "utf8").split("\n")) {
     const s = line.trim();
     if (!s) continue;
-    try { const j = JSON.parse(s); if (j.id !== undefined) done.add(j.id); } catch (e) {}
+    try { const j = JSON.parse(s); if (j.id !== undefined && j.why !== "challenge-abort") done.add(j.id); } catch (e) {}
   }
 }
 const todo = items.filter((x) => !done.has(x.id));
