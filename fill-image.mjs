@@ -166,7 +166,9 @@ async function commit() {
 async function dispatchNext() {
   if (!REPO || !TOKEN) { console.log("no dispatch env"); return; }
   if (processed === 0) { console.log("PROGRESS GUARD: 0 processed this run — chain stops"); return; }
-  const body = { ref: "main", inputs: { shard: SHARD || "" } };
+  const inputs = { shard: SHARD || "" };
+  if (LIST) inputs.list = LIST; // keep targeted chains targeted (t1217a lesson)
+  const body = { ref: "main", inputs };
   try {
     const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/fill-image.yml/dispatches`, {
       method: "POST",
