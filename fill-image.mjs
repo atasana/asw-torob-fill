@@ -104,13 +104,23 @@ function matchScore(ourTok, torobTok) {
   return hit >= 2 ? cov : 0;
 }
 
-// pick a usable torob image URL from the result item
+// pick a usable torob image URL from the result item (SHAPE-verified fields: image_url, media_urls[].url)
 function pickImg(x) {
+  const cands = [];
+  let u = String(x.image_url || "").trim();
+  if (u) cands.push(u);
+  for (const m of (Array.isArray(x.media_urls) ? x.media_urls : [])) {
+    const v = String(m && m.url || "").trim();
+    if (v) cands.push(v);
+  }
   for (const k of ["image", "image1", "image2"]) {
-    let u = String(x[k] || "").trim();
-    if (!u) continue;
-    if (!/^https?:\/\//.test(u)) u = "https:" + (u.startsWith("/") ? u : "/" + u);
-    if (/torob\.com/.test(u)) return u;
+    const v = String(x[k] || "").trim();
+    if (v) cands.push(v);
+  }
+  for (const c of cands) {
+    let t = c;
+    if (!/^https?:\/\//.test(t)) t = "https:" + (t.startsWith("/") ? t : "/" + t);
+    if (/torob\.com/.test(t)) return t;
   }
   return "";
 }
